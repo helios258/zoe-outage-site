@@ -4,6 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>График отключений ГПВ — Запорожье</title>
+  <meta name="description" content="Актуальный график почасовых отключений света (ГПВ) в Запорожье и области на сегодня и завтра по всем очередям (1.1 - 6.2). Графік відключень світла Запоріжжя." />
+  <meta name="keywords" content="график отключений света Запорожье, ГПВ Запорожье, графік відключень світла Запоріжжя, ГПВ Запоріжжя, Запорожьеоблэнерго, Запоріжжяобленерго" />
+  <meta property="og:title" content="График отключений ГПВ — Запорожье" />
+  <meta property="og:description" content="Онлайн-мониторинг отключений света в Запорожье по очередям на сегодня и завтра." />
+  <meta property="og:type" content="website" />
+
+  <!-- Иконка приложения и PWA-манифест -->
+  <meta name="theme-color" content="#121212" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ГПВ Запорожье" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+
   <style>
     :root {
       --bg: #121212;
@@ -55,7 +70,6 @@
       font-weight: 600;
     }
 
-    /* Плашка переключения Сегодня / Завтра */
     .day-tabs {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -99,7 +113,6 @@
 
     .select-label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
 
-    /* Кастомный закруглённый селектор очереди */
     .custom-select {
       position: relative;
       margin-bottom: 16px;
@@ -295,7 +308,6 @@
       <span class="badge">Только ГПВ</span>
     </div>
 
-    <!-- Плашка переключения дней -->
     <div class="day-tabs">
       <button id="tabToday" class="day-tab active" onclick="switchDay('today')">
         Сегодня <span id="todayDateLabel" style="font-weight:400;opacity:0.8"></span>
