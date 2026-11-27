@@ -211,3 +211,108 @@ async function fetchOblenergoData() {
   const nowTime = new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv' });
 
   if (cachedData.date !== todayStr) {
+    const carriedOver = cachedData.hasTomorrow ? cachedData.tomorrowSchedules : getEmptySchedules();
+    cachedData = {
+      version: '5.5',
+      date: todayStr,
+      tomorrowDate: tomorrowStr,
+      oblenergoUpdatedAt: cachedData.hasTomorrow ? 'перенесено со вчера' : 'ожидание данных на сегодня',
+      lastCheckedAt: null,
+      schedules: carriedOver,
+      tomorrowSchedules: getEmptySchedules(),
+      hasTomorrow: false
+    };
+  }
+
+  try {
+    const { data: html } = await axios.get('https://www.zoe.com.ua/outage/', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'uk-UA,uk;q=0.9,ru;q=0.8'
+      },
+      timeout: 6000
+    });
+
+    const $ = cheerio.load(html);
+    $('script, style, nav, header, footer').remove();
+    $('br').replaceWith('\n');
+    $('p, div, li, h1, h2, h3, h4, tr').after('\n');
+    const rawPageText = $('.entry-content, main, body').first().text();
+
+    const sections = rawPageText.split(/(?=(?:ОНОВЛЕНО|ВВЕДЕНО|СКАСОВАНО|ГРАФІК[ИІ]?|ДІЯТИМУТЬ)\s+(?:ГПВ|ГРАФІК))/i);
+    const monthNames = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'];
+
+    const makeDateRegex = offset => {
+      const d = new Date(Date.now() + offset * 24 * 60 * 60 * 1000);
+      const dayNum = d.toLocaleDateString('uk-UA', { day: 'numeric', timeZone: 'Europe/Kyiv' });
+      const mName = monthNames[d.getMonth()];
+      const dStr = getKyivDateStr(offset).slice(0, 5);
+      return new RegExp(`(${dayNum}\\s+${mName}|${dStr})`, 'i');
+    };
+
+    const todayPattern = makeDateRegex(0);
+    const tomorrowPattern = makeDateRegex(1);
+
+    const todayGpv = [];
+    const tomorrowGpv = [];
+
+    for (const sec of sections) {
+      const headChunk = sec.trim().slice(0, 180).replace(/\s+/g, ' ');
+      const isGpv = /(?:ГПВ|погодинних\s+відключень)/i.test(headChunk);
+      const isEmergency = /(?:аварійних|ГАВ|СГАВ)/i.test(headChunk);
+      const hasQueues = /1\.1\s*:/.test(sec) && /5\.1\s*:/.test(sec);
+
+      if (isGpv && !isEmergency && hasQueues) {
+        const timeMatch = headChunk.match(/(?:оновлено|станом на)[^\d]{0,10}(\d{1,2}:\d{2})/i);
+        const parsed = {
+          updateTime: timeMatch ? timeMatch[1] : null,
+          schedules: parseQueuesFromText(sec)
+        };
+        if (todayPattern.test(headChunk)) todayGpv.push(parsed);
+        else if (tomorrowPattern.test(headChunk)) tomorrowGpv.push(parsed);
+      }
+    }
+
+    if (todayGpv.length > 0 || tomorrowGpv.length > 0) {
+      if (todayGpv.length > 0) {
+        const reversed = [...todayGpv].reverse();
+        let merged = { ...cachedData.schedules };
+        reversed.forEach(sec => {
+          const cutoff = sec.updateTime ? timeToMin(sec.updateTime) : timeToMin(nowTime);
+          QUEUES.forEach(q => {
+            merged[q] = mergeIntervals(merged[q] || [], sec.schedules[q], cutoff);
+          });
+        });
+        cachedData.schedules = merged;
+      }
+
+      if (tomorrowGpv.length > 0) {
+        cachedData.tomorrowSchedules = tomorrowGpv[0].schedules;
+        cachedData.hasTomorrow = true;
+      }
+
+      const latest = todayGpv[0] || tomorrowGpv[0];
+      cachedData.oblenergoUpdatedAt = latest.updateTime
+        ? `сегодня в ${latest.updateTime}`
+        : `сегодня (${nowTime})`;
+      cachedData.lastCheckedAt = nowTime;
+      saveHistory();
+      console.log(`[${nowTime}] Напрямую с zoe.com.ua! Завтра доступно: ${cachedData.hasTomorrow}`);
+      return;
+    }
+  } catch (err) {
+    console.log(`[${nowTime}] Прямой запрос недоступен, берём из зеркала...`);
+  }
+
+  await fetchFromMirror(todayStr, tomorrowStr, nowTime);
+}
+
+fetchOblenergoData();
+setInterval(fetchOblenergoData, 5 * 60 * 1000);
+
+app.get('/api/schedule', (req, res) => {
+  res.json(cachedData);
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Сервер v5.5 запущен на http://localhost:${PORT}`));
