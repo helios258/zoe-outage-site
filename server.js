@@ -23,7 +23,7 @@ function getEmptySchedules() {
 }
 
 let cachedData = {
-  version: '5.1',
+  version: '5.2',
   date: getTodayDateStr(),
   oblenergoUpdatedAt: 'неизвестно',
   lastCheckedAt: null,
@@ -34,7 +34,7 @@ let cachedData = {
 if (fs.existsSync(HISTORY_FILE)) {
   try {
     const saved = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
-    if (saved.date === getTodayDateStr() && saved.version === '5.1' && saved.oblenergoUpdatedAt !== 'неизвестно') {
+    if (saved.date === getTodayDateStr() && saved.oblenergoUpdatedAt !== 'неизвестно') {
       cachedData = saved;
       console.log('Восстановлена история ГПВ за сегодня:', cachedData.date);
     }
@@ -78,7 +78,6 @@ function parseQueuesFromText(text) {
   const result = {};
   QUEUES.forEach(q => {
     const escapedQ = q.replace('.', '\\.');
-    // Ищем "5.1: 10:00 – 15:00, 19:00 – 24:00"
     const regex = new RegExp(`(?:^|\\n|\\r|\\s)${escapedQ}\\s*:\\s*([^\\n\\r]+)`, 'i');
     const match = text.match(regex);
     if (match && match[1]) {
@@ -93,12 +92,31 @@ function parseQueuesFromText(text) {
   return result;
 }
 
+async function fetchHtmlWithFallback() {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'uk-UA,uk;q=0.9,ru;q=0.8'
+  };
+
+  try {
+    const res = await axios.get('https://www.zoe.com.ua/outage/', { headers, timeout: 25000 });
+    return res.data;
+  } catch (err) {
+    console.log('Прямой запрос zoe.com.ua не прошёл (' + err.message + '), пробуем через прокси-зеркало...');
+    const proxyRes = await axios.get('https://api.allorigins.win/raw?url=' + encodeURIComponent('https://www.zoe.com.ua/outage/'), {
+      timeout: 30000
+    });
+    return proxyRes.data;
+  }
+}
+
 async function fetchOblenergoData() {
   try {
     const todayStr = getTodayDateStr();
     if (cachedData.date !== todayStr) {
       cachedData = {
-        version: '5.1',
+        version: '5.2',
         date: todayStr,
         oblenergoUpdatedAt: 'ожидание данных на сегодня',
         lastCheckedAt: null,
@@ -107,22 +125,14 @@ async function fetchOblenergoData() {
       };
     }
 
-    const { data: html } = await axios.get('https://www.zoe.com.ua/outage/', {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept-Language': 'uk-UA,uk;q=0.9,ru;q=0.8'
-      },
-      timeout: 15000
-    });
+    const html = await fetchHtmlWithFallback();
 
     const $ = cheerio.load(html);
     $('script, style, nav, header, footer').remove();
-    // Ставим перенос строки только после блочных элементов, не разрывая inline-теги внутри заголовков
     $('br').replaceWith('\n');
     $('p, div, li, h1, h2, h3, h4, tr').after('\n');
     const rawPageText = $('.entry-content, main, body').first().text();
 
-    // Разрезаем страницу перед каждым заголовком ГПВ или аварийных отключений
     const sections = rawPageText.split(/(?=(?:ОНОВЛЕНО|ВВЕДЕНО|СКАСОВАНО|ГРАФІК[ИІ]?|ДІЯТИМУТЬ)\s+(?:ГПВ|ГРАФІК))/i);
 
     const dayNum = new Date().toLocaleDateString('uk-UA', { day: 'numeric', timeZone: 'Europe/Kyiv' });
@@ -132,7 +142,6 @@ async function fetchOblenergoData() {
 
     const todayGpvSections = [];
     for (const sec of sections) {
-      // Берем первые 180 символов блока как шапку новости (независимо от переносов строк)
       const headChunk = sec.trim().slice(0, 180).replace(/\s+/g, ' ');
       const isGpv = /(?:ГПВ|погодинних\s+відключень)/i.test(headChunk);
       const isEmergency = /(?:аварійних|ГАВ|СГАВ)/i.test(headChunk);
@@ -158,7 +167,6 @@ async function fetchOblenergoData() {
       return;
     }
 
-    // Идем снизу вверх (от старых редакций ГПВ за сегодня к самой свежей), чтобы сохранить прошедшие отключения
     const reversedSections = [...todayGpvSections].reverse();
     let mergedDaySchedules = { ...cachedData.schedules };
 
@@ -194,4 +202,4 @@ app.get('/api/schedule', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Сервер v5.1 запущен на http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`Сервер v5.2 запущен на http://localhost:${PORT}`));
