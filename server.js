@@ -23,7 +23,7 @@ function getEmptySchedules() {
 }
 
 let cachedData = {
-  version: '5.2',
+  version: '5.3',
   date: getTodayDateStr(),
   oblenergoUpdatedAt: 'неизвестно',
   lastCheckedAt: null,
@@ -92,40 +92,133 @@ function parseQueuesFromText(text) {
   return result;
 }
 
-async function fetchHtmlWithFallback() {
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'uk-UA,uk;q=0.9,ru;q=0.8'
-  };
-
-  try {
-    const res = await axios.get('https://www.zoe.com.ua/outage/', { headers, timeout: 25000 });
-    return res.data;
-  } catch (err) {
-    console.log('Прямой запрос zoe.com.ua не прошёл (' + err.message + '), пробуем через прокси-зеркало...');
-    const proxyRes = await axios.get('https://api.allorigins.win/raw?url=' + encodeURIComponent('https://www.zoe.com.ua/outage/'), {
-      timeout: 30000
-    });
-    return proxyRes.data;
+// Преобразование почасового JSON-формата из GitHub-зеркала в интервалы ЧЧ:ММ–ЧЧ:ММ
+function parseHourlyMirrorJson(mirrorData, todayStr) {
+  const [dd, mm, yyyy] = todayStr.split('.');
+  const isoDate = `${yyyy}-${mm}-${dd}`;
+  const factData = mirrorData?.fact?.data || {};
+  // Ищем ключ на сегодня по timestamp или берем первый актуальный день
+  let dayObj = null;
+  for (const ts of Object.keys(factData)) {
+    const dStr = new Date(Number(ts) * 1000).toLocaleDateString('uk-UA', { timeZone: 'Europe/Kyiv' });
+    if (dStr === todayStr) {
+      dayObj = factData[ts];
+      break;
+    }
   }
+  if (!dayObj) return null;
+
+  const result = getEmptySchedules();
+  QUEUES.forEach(q => {
+    const qKey = `GPV${q}`;
+    const hoursMap = dayObj[qKey];
+    if (!hoursMap) return;
+
+    const intervals = [];
+    let startMin = null;
+
+    for (let h = 1; h <= 24; h++) {
+      const state = hoursMap[String(h)];
+      const hStart = (h - 1) * 60;
+      const hMid = hStart + 30;
+      const hEnd = h * 60;
+
+      // 'no' = весь час без света, 'first' = первые 30 мин, 'second' = вторые 30 мин
+      const firstOff = state === 'no' || state === 'first';
+      const secondOff = state === 'no' || state === 'second';
+
+      if (firstOff && startMin === null) startMin = hStart;
+      if (!firstOff && startMin !== null) {
+        intervals.push([startMin, hStart]);
+        startMin = null;
+      }
+
+      if (secondOff && startMin === null) startMin = hMid;
+      if (!secondOff && startMin !== null) {
+        intervals.push([startMin, hMid]);
+        startMin = null;
+      }
+
+      if (h === 24 && startMin !== null) {
+        intervals.push([startMin, hEnd]);
+      }
+    }
+
+    const fmt = m => {
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mmPart = String(m % 60).padStart(2, '0');
+      return `${hh}:${mmPart}`;
+    };
+
+    result[q] = intervals.map(([s, e]) => `${fmt(s)}–${fmt(e)}`);
+  });
+
+  return {
+    schedules: result,
+    updateInfo: mirrorData?.fact?.update || null
+  };
+}
+
+async function fetchFromMirror(todayStr, nowTime) {
+  const mirrorUrls = [
+    'https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/zaporizhzhiaoblenergo.json',
+    'https://raw.githubusercontent.com/yaroslav2901/OE_OUTAGE_DATA/main/data/Zaporizhzhiaoblenergo.json'
+  ];
+
+  for (const url of mirrorUrls) {
+    try {
+      const res = await axios.get(url, { timeout: 10000 });
+      const parsed = parseHourlyMirrorJson(res.data, todayStr);
+      if (parsed) {
+        const hasAnyData = QUEUES.some(q => parsed.schedules[q].length > 0);
+        if (hasAnyData) {
+          const cutoff = timeToMin(nowTime);
+          const merged = { ...cachedData.schedules };
+          QUEUES.forEach(q => {
+            merged[q] = mergeIntervals(merged[q] || [], parsed.schedules[q], cutoff);
+          });
+          cachedData.schedules = merged;
+          cachedData.oblenergoUpdatedAt = parsed.updateInfo
+            ? `зеркало (${parsed.updateInfo})`
+            : `обновлено в ${nowTime}`;
+          cachedData.lastCheckedAt = nowTime;
+          cachedData.rawHash = JSON.stringify(parsed.schedules);
+          saveHistory();
+          console.log(`[${nowTime}] Успешно получено через GitHub-зеркало! Очередь 5.1:`, cachedData.schedules['5.1']);
+          return true;
+        }
+      }
+    } catch (e) {
+      console.log(`Зеркало ${url} недоступно:`, e.message);
+    }
+  }
+  return false;
 }
 
 async function fetchOblenergoData() {
-  try {
-    const todayStr = getTodayDateStr();
-    if (cachedData.date !== todayStr) {
-      cachedData = {
-        version: '5.2',
-        date: todayStr,
-        oblenergoUpdatedAt: 'ожидание данных на сегодня',
-        lastCheckedAt: null,
-        rawHash: '',
-        schedules: getEmptySchedules()
-      };
-    }
+  const todayStr = getTodayDateStr();
+  const nowTime = new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv' });
 
-    const html = await fetchHtmlWithFallback();
+  if (cachedData.date !== todayStr) {
+    cachedData = {
+      version: '5.3',
+      date: todayStr,
+      oblenergoUpdatedAt: 'ожидание данных на сегодня',
+      lastCheckedAt: null,
+      rawHash: '',
+      schedules: getEmptySchedules()
+    };
+  }
+
+  // 1. Пробуем прямой запрос на zoe.com.ua (быстрый таймаут 8 сек)
+  try {
+    const { data: html } = await axios.get('https://www.zoe.com.ua/outage/', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'uk-UA,uk;q=0.9,ru;q=0.8'
+      },
+      timeout: 8000
+    });
 
     const $ = cheerio.load(html);
     $('script, style, nav, header, footer').remove();
@@ -134,7 +227,6 @@ async function fetchOblenergoData() {
     const rawPageText = $('.entry-content, main, body').first().text();
 
     const sections = rawPageText.split(/(?=(?:ОНОВЛЕНО|ВВЕДЕНО|СКАСОВАНО|ГРАФІК[ИІ]?|ДІЯТИМУТЬ)\s+(?:ГПВ|ГРАФІК))/i);
-
     const dayNum = new Date().toLocaleDateString('uk-UA', { day: 'numeric', timeZone: 'Europe/Kyiv' });
     const monthNames = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'];
     const monthName = monthNames[new Date().getMonth()];
@@ -150,47 +242,43 @@ async function fetchOblenergoData() {
       if (isGpv && !isEmergency && todayPattern.test(headChunk) && hasQueues) {
         const timeMatch = headChunk.match(/(?:оновлено|станом на)[^\d]{0,10}(\d{1,2}:\d{2})/i);
         todayGpvSections.push({
-          header: headChunk,
           updateTime: timeMatch ? timeMatch[1] : null,
           schedules: parseQueuesFromText(sec)
         });
       }
     }
 
-    const now = new Date();
-    const nowTime = now.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv' });
+    if (todayGpvSections.length > 0) {
+      const reversedSections = [...todayGpvSections].reverse();
+      let mergedDaySchedules = { ...cachedData.schedules };
 
-    if (todayGpvSections.length === 0) {
+      reversedSections.forEach(sec => {
+        const cutoff = sec.updateTime ? timeToMin(sec.updateTime) : timeToMin(nowTime);
+        QUEUES.forEach(q => {
+          mergedDaySchedules[q] = mergeIntervals(mergedDaySchedules[q] || [], sec.schedules[q], cutoff);
+        });
+      });
+
+      const latestSection = todayGpvSections[0];
+      cachedData.schedules = mergedDaySchedules;
+      cachedData.oblenergoUpdatedAt = latestSection.updateTime
+        ? `сегодня в ${latestSection.updateTime}`
+        : `сегодня (${nowTime})`;
       cachedData.lastCheckedAt = nowTime;
+      cachedData.rawHash = JSON.stringify(latestSection.schedules);
+
       saveHistory();
-      console.log(`[${nowTime}] Блоки ГПВ на "${dayNum} ${monthName}" не найдены. Найдено секций всего: ${sections.length}`);
+      console.log(`[${nowTime}] Успешно напрямую с zoe.com.ua! Редакций: ${todayGpvSections.length}`);
       return;
     }
+  } catch (err) {
+    console.log(`[${nowTime}] Прямой доступ к zoe.com.ua недоступен (${err.message}), переключаемся на GitHub-зеркало...`);
+  }
 
-    const reversedSections = [...todayGpvSections].reverse();
-    let mergedDaySchedules = { ...cachedData.schedules };
-
-    reversedSections.forEach(sec => {
-      const cutoff = sec.updateTime ? timeToMin(sec.updateTime) : timeToMin(nowTime);
-      QUEUES.forEach(q => {
-        mergedDaySchedules[q] = mergeIntervals(mergedDaySchedules[q] || [], sec.schedules[q], cutoff);
-      });
-    });
-
-    const latestSection = todayGpvSections[0];
-    cachedData.schedules = mergedDaySchedules;
-    cachedData.oblenergoUpdatedAt = latestSection.updateTime
-      ? `сегодня в ${latestSection.updateTime}`
-      : `сегодня (проверено в ${nowTime})`;
-    cachedData.lastCheckedAt = nowTime;
-    cachedData.rawHash = JSON.stringify(latestSection.schedules);
-
-    saveHistory();
-    console.log(`[${nowTime}] Успешно! Редакций ГПВ за сегодня: ${todayGpvSections.length}. Обновлено облэнерго: ${cachedData.oblenergoUpdatedAt}`);
-    console.log('Очередь 5.1:', cachedData.schedules['5.1']);
-
-  } catch (error) {
-    console.error('Ошибка парсинга:', error.message);
+  // 2. Резервный мгновенный источник (GitHub-зеркало парсера из Украины)
+  const ok = await fetchFromMirror(todayStr, nowTime);
+  if (!ok) {
+    console.error(`[${nowTime}] Не удалось получить данные ни напрямую, ни через зеркало.`);
   }
 }
 
@@ -202,4 +290,4 @@ app.get('/api/schedule', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Сервер v5.2 запущен на http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`Сервер v5.3 запущен на http://localhost:${PORT}`));
