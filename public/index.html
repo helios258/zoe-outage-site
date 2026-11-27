@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>График отключения света (ГПВ)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #121212; color: #f5f5f5; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+    .card { background: #1e1e1e; padding: 24px; border-radius: 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
+    .header-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .header-row h2 { margin: 0; }
+    .gpv-tag { background: #263238; color: #80cbc4; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; border: 1px solid #37474f; }
+    select { width: 100%; padding: 12px; font-size: 16px; border-radius: 8px; background: #2c2c2c; color: #fff; border: 1px solid #444; margin-bottom: 18px; margin-top: 6px; }
+
+    .status-banner {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      margin-bottom: 20px;
+      border: 1px solid transparent;
+    }
+    .status-banner.power-on {
+      background: rgba(46, 125, 50, 0.18);
+      border-color: rgba(76, 175, 80, 0.45);
+    }
+    .status-banner.power-off {
+      background: rgba(211, 47, 47, 0.18);
+      border-color: rgba(244, 67, 54, 0.45);
+    }
+    .status-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .power-on .status-icon {
+      background: rgba(76, 175, 80, 0.22);
+      color: #66bb6a;
+      box-shadow: 0 0 14px rgba(76, 175, 80, 0.35);
+    }
+    .power-off .status-icon {
+      background: rgba(244, 67, 54, 0.22);
+      color: #ef5350;
+    }
+    .status-title { font-size: 17px; font-weight: 700; margin-bottom: 2px; }
+    .power-on .status-title { color: #81c784; }
+    .power-off .status-title { color: #e57373; }
+    .status-sub { font-size: 13px; color: #bbb; }
+
+    .timeline { display: flex; height: 32px; background: #2e7d32; border-radius: 8px; overflow: hidden; margin: 20px 0; position: relative; }
+    .off-block { position: absolute; height: 100%; background: #d32f2f; }
+    .off-block.past { background: #7f2a2a; opacity: 0.75; }
+    .now-line { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 6px #fff; z-index: 10; }
+    .hours-labels { display: flex; justify-content: space-between; font-size: 12px; color: #888; margin-top: -15px; }
+    .intervals { list-style: none; padding: 0; }
+    .intervals li { background: #2a2a2a; padding: 12px 16px; border-radius: 8px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; border-left: 4px solid #d32f2f; }
+    .intervals li.past { opacity: 0.55; border-left-color: #777; }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-left: 8px; background: #333; color: #aaa; }
+    .badge.active { background: #d32f2f; color: #fff; }
+    .meta { font-size: 13px; color: #888; text-align: right; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header-row">
+      <h2>График отключений</h2>
+      <span class="gpv-tag">Только ГПВ</span>
+    </div>
+    <label for="queueSelect">Выберите вашу очередь:</label>
+    <select id="queueSelect">
+      <option value="1.1">Очередь 1.1</option>
+      <option value="1.2">Очередь 1.2</option>
+      <option value="2.1">Очередь 2.1</option>
+      <option value="2.2">Очередь 2.2</option>
+      <option value="3.1">Очередь 3.1</option>
+      <option value="3.2">Очередь 3.2</option>
+      <option value="4.1">Очередь 4.1</option>
+      <option value="4.2">Очередь 4.2</option>
+      <option value="5.1">Очередь 5.1</option>
+      <option value="5.2">Очередь 5.2</option>
+      <option value="6.1">Очередь 6.1</option>
+      <option value="6.2">Очередь 6.2</option>
+    </select>
+
+    <div id="statusBanner" class="status-banner power-on">
+      <div id="statusIcon" class="status-icon"></div>
+      <div>
+        <div id="statusTitle" class="status-title">Загрузка данных...</div>
+        <div id="statusSub" class="status-sub"></div>
+      </div>
+    </div>
+
+    <div class="timeline" id="timeline"></div>
+    <div class="hours-labels">
+      <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
+    </div>
+
+    <h3>Интервалы без света (ГПВ) за сегодня:</h3>
+    <ul class="intervals" id="intervalsList"></ul>
+    <div class="meta">
+      <div id="oblenergoTime" style="color: #4caf50; font-weight: 500;">Загрузка...</div>
+      <div id="checkedTime" style="font-size: 11px; margin-top: 4px;"></div>
+    </div>
+  </div>
+
+  <script>
+    let scheduleData = {};
+    const select = document.getElementById('queueSelect');
+    const list = document.getElementById('intervalsList');
+    const timeline = document.getElementById('timeline');
+
+    const ICON_BULB_ON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>';
+    const ICON_BULB_OFF = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 9.34 2.66"/><path d="M6.34 6.34A6 6 0 0 0 7.5 11.5c.76.76 1.23 1.52 1.41 2.5"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+
+    if (localStorage.getItem('savedQueue')) {
+      select.value = localStorage.getItem('savedQueue');
+    }
+
+    function timeToMinutes(timeStr) {
+      const [h, m] = timeStr.trim().split(':').map(Number);
+      return h * 60 + m;
+    }
+
+    function formatDuration(mins) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      if (h > 0 && m > 0) return h + ' ч. ' + m + ' мин.';
+      if (h > 0) return h + ' ч.';
+      return m + ' мин.';
+    }
+
+    function getCurrentMinutes() {
+      const now = new Date();
+      return now.getHours() * 60 + now.getMinutes();
+    }
+
+    function updateStatusBanner(intervals, nowMin) {
+      const banner = document.getElementById('statusBanner');
+      const iconBox = document.getElementById('statusIcon');
+      const title = document.getElementById('statusTitle');
+      const sub = document.getElementById('statusSub');
+
+      let activeRange = null;
+      let nextRange = null;
+
+      for (const range of intervals) {
+        const parts = range.split(/–|-/);
+        const startMin = timeToMinutes(parts[0]);
+        const endMin = timeToMinutes(parts[1]);
+
+        if (nowMin >= startMin && nowMin < endMin) {
+          activeRange = { start: parts[0].trim(), end: parts[1].trim(), endMin };
+          break;
+        }
+        if (startMin > nowMin && !nextRange) {
+          nextRange = { start: parts[0].trim(), end: parts[1].trim(), startMin };
+        }
+      }
+
+      if (activeRange) {
+        banner.className = 'status-banner power-off';
+        iconBox.innerHTML = ICON_BULB_OFF;
+        title.textContent = 'Света нет (по графику ГПВ)';
+        sub.textContent = 'Включение через ' + formatDuration(activeRange.endMin - nowMin) + ' (в ' + activeRange.end + ')';
+      } else {
+        banner.className = 'status-banner power-on';
+        iconBox.innerHTML = ICON_BULB_ON;
+        title.textContent = 'Свет есть';
+        if (nextRange) {
+          sub.textContent = 'До следующего отключения: ' + formatDuration(nextRange.startMin - nowMin) + ' (в ' + nextRange.start + ')';
+        } else {
+          sub.textContent = 'Отключений по графику до конца суток не запланировано';
+        }
+      }
+    }
+
+    function render() {
+      const q = select.value;
+      localStorage.setItem('savedQueue', q);
+      const intervals = scheduleData[q] || [];
+      const nowMin = getCurrentMinutes();
+
+      updateStatusBanner(intervals, nowMin);
+
+      list.innerHTML = '';
+      timeline.innerHTML = '';
+
+      const nowLine = document.createElement('div');
+      nowLine.className = 'now-line';
+      nowLine.style.left = ((nowMin / 1440) * 100) + '%';
+      nowLine.title = 'Текущее время';
+      timeline.appendChild(nowLine);
+
+      if (intervals.length === 0) {
+        list.innerHTML = '<li style="border-color: #2e7d32;">Отключений по ГПВ за сегодня нет</li>';
+        return;
+      }
+
+      intervals.forEach(range => {
+        const parts = range.split(/–|-/);
+        const start = parts[0];
+        const end = parts[1];
+        const startMin = timeToMinutes(start);
+        const endMin = timeToMinutes(end);
+        const isPast = endMin <= nowMin;
+        const isActive = nowMin >= startMin && nowMin < endMin;
+
+        const left = (startMin / 1440) * 100;
+        const width = ((endMin - startMin) / 1440) * 100;
+
+        const block = document.createElement('div');
+        block.className = 'off-block' + (isPast ? ' past' : '');
+        block.style.left = left + '%';
+        block.style.width = width + '%';
+        timeline.appendChild(block);
+
+        const li = document.createElement('li');
+        if (isPast) li.className = 'past';
+
+        let statusBadge = '';
+        let stateSymbol = '🔌 ';
+        if (isPast) {
+          statusBadge = '<span class="badge">прошло</span>';
+          stateSymbol = '✓ ';
+        } else if (isActive) {
+          statusBadge = '<span class="badge active">сейчас нет света</span>';
+          stateSymbol = '⚡ ';
+        }
+
+        li.innerHTML = '<div><span>' + stateSymbol + start.trim() + ' — ' + end.trim() + '</span>' + statusBadge + '</div>' +
+                       '<strong>' + ((endMin - startMin) / 60).toFixed(1) + ' ч.</strong>';
+        list.appendChild(li);
+      });
+    }
+
+    async function loadData() {
+      try {
+        const res = await fetch('/api/schedule');
+        const data = await res.json();
+        scheduleData = data.schedules || {};
+
+        document.getElementById('oblenergoTime').textContent =
+          'График ГПВ обновлен облэнерго: ' + data.oblenergoUpdatedAt;
+        document.getElementById('checkedTime').textContent =
+          'Последняя проверка сайта: ' + data.lastCheckedAt;
+
+        render();
+      } catch (e) {
+        document.getElementById('statusTitle').textContent = 'Ошибка соединения с сервером';
+        document.getElementById('oblenergoTime').textContent = 'Не удалось загрузить /api/schedule';
+      }
+    }
+
+    select.addEventListener('change', render);
+    loadData();
+    setInterval(render, 30000);
+  </script>
+</body>
+</html>
